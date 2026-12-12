@@ -550,14 +550,31 @@ function generateWeekProposal(schedule, users, shifts, customRules, currentWeek,
             .filter(u => hoursOf[u.id] < contractHours(u))
             .filter(u => !conflictsWith(u.id, day))
             .filter(u => !wouldExceedConsecutive(u.id, di))
-            .map(u => ({
-              u,
-              sundayOk: day !== "Domingo" || freeSundaysElsewhere(u.id, thisWk) >= 2,
-              missing: contractHours(u) - hoursOf[u.id],
-              jitter: Math.random(), // breaks ties differently each time "Regenerar" runs
-            }))
-            // fairness: protect Sunday-rest quota first, then whoever needs hours most; random tie-break
-            .sort((a,b) => (b.sundayOk - a.sundayOk) || (b.missing - a.missing) || (a.jitter - b.jitter));
+            .map(u => {
+              // ¿Esta persona alguna vez trabaja este período (AM/PM)? Si su
+              // historial completo nunca la muestra en PM (por ejemplo), no
+              // se le debe forzar un turno PM solo porque le faltan horas.
+              const allFreq = personStats[u.id] || {};
+              let matches = 0, total = 0;
+              Object.values(allFreq).forEach(dayFreq => {
+                Object.entries(dayFreq).forEach(([v,c]) => {
+                  if (isSpec(v)) return;
+                  total += c;
+                  if (isPMShift(v) === (period==="pm")) matches += c;
+                });
+              });
+              const periodMatch = total === 0 ? 0.5 : matches / total; // sin historial = neutral
+              return {
+                u,
+                periodMatch,
+                sundayOk: day !== "Domingo" || freeSundaysElsewhere(u.id, thisWk) >= 2,
+                missing: contractHours(u) - hoursOf[u.id],
+                jitter: Math.random(), // breaks ties differently each time "Regenerar" runs
+              };
+            })
+            // prioridad: 1) que de verdad trabaje ese período históricamente,
+            // 2) proteger descanso dominical, 3) a quién le faltan más horas
+            .sort((a,b) => (b.periodMatch - a.periodMatch) || (b.sundayOk - a.sundayOk) || (b.missing - a.missing) || (a.jitter - b.jitter));
 
           if (!candidates.length) break; // can't fully cover — will show up as an alert
           const c = candidates[0];
@@ -846,30 +863,8 @@ function LoginScreen({ onLoggedIn }) {
   );
 }
 
-// ─── AUTH GATE ────────────────────────────────────────────────────────────────
+// ─── APP (sin login) ──────────────────────────────────────────────────────────
 export default function App() {
-  const [session, setSession] = useState(undefined); // undefined = cargando, null = sin sesión, object = con sesión
-  const [ready, setReady] = useState(false);
-
-  useEffect(() => {
-    supabase.auth.getSession().then(async ({ data }) => {
-      if (data.session) {
-        setSyncUser(data.session.user.id);
-        await pullAllFromCloud(data.session.user.id);
-      }
-      setSession(data.session || null);
-      setReady(true);
-    });
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, sess) => {
-      setSession(sess);
-      if (sess) setSyncUser(sess.user.id);
-    });
-    return () => listener.subscription.unsubscribe();
-  }, []);
-
-  if (!ready) return <div style={{minHeight:"100vh",background:"#141414"}}/>;
-  if (!session) return <LoginScreen onLoggedIn={async (uid)=>{ setSyncUser(uid); await pullAllFromCloud(uid); }}/>;
-
   return <AppInner />;
 }
 
@@ -1319,22 +1314,6 @@ function AppInner() {
               <path d="M3.5 4V2.8C3.5 2.08 4.08 1.5 4.8 1.5h1.4c.72 0 1.3.58 1.3 1.3V4" stroke={D.text2} strokeWidth="1.2"/>
             </svg>
             <span>+</span>
-          </button>
-          {/* Cambiar contraseña */}
-          <button className="btn" onClick={()=>setPwdModalOpen(true)} title="Cambiar contraseña"
-            style={{background:"none",border:`1px solid ${D.btnBorder}`,borderRadius:6,padding:"6px 7px",display:"flex",alignItems:"center",justifyContent:"center"}}>
-            <svg width="13" height="13" viewBox="0 0 13 13" fill="none">
-              <rect x="3" y="6" width="7" height="5.5" rx="1" stroke={D.text2} strokeWidth="1.2"/>
-              <path d="M4.5 6V4a2 2 0 0 1 4 0v2" stroke={D.text2} strokeWidth="1.2"/>
-            </svg>
-          </button>
-          {/* Cerrar sesión */}
-          <button className="btn" onClick={()=>supabase.auth.signOut()} title="Cerrar sesión"
-            style={{background:"none",border:`1px solid ${D.btnBorder}`,borderRadius:6,padding:"6px 7px",display:"flex",alignItems:"center",justifyContent:"center"}}>
-            <svg width="13" height="13" viewBox="0 0 13 13" fill="none">
-              <path d="M5 1.5H2.5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1H5" stroke={D.text2} strokeWidth="1.2" strokeLinecap="round"/>
-              <path d="M8.5 9L11.5 6.5 8.5 4M11.5 6.5H4.5" stroke={D.text2} strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round"/>
-            </svg>
           </button>
           {/* Dark mode toggle */}
           <button className="btn" onClick={toggleDark} title={dark?"Modo claro":"Modo oscuro"}
@@ -1816,7 +1795,6 @@ function AppInner() {
         onApplyMonth={(tpl,y,m)=>applyTemplateMonth(tpl,y,m)}
         onClose={()=>setTemplateModal(false)} />}
 
-      {pwdModalOpen && <ChangePasswordModal dark={dark} onClose={()=>setPwdModalOpen(false)} />}
 
       {wizardOpen && <WizardModal dark={dark} onClose={()=>setWizardOpen(false)}
         onComplete={(co)=>{
