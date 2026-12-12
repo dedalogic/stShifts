@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { supabase } from "./supabaseClient";
+import { generateWeekProposal, inferProfile, describeProfile } from "./scheduler.js";
 
 // ─── CONSTANTS ────────────────────────────────────────────────────────────────
 const DAYS = ["Lunes","Martes","Miércoles","Jueves","Viernes","Sábado","Domingo"];
@@ -424,189 +425,6 @@ function typicalNeed(demand, area, day, date) {
   const pmShiftFreq = {}; samples.forEach(s=>Object.entries(s.pmShifts).forEach(([v,c])=>pmShiftFreq[v]=(pmShiftFreq[v]||0)+c));
   return { am:{count:amCount, shiftVal:mostCommon(amShiftFreq)}, pm:{count:pmCount, shiftVal:mostCommon(pmShiftFreq)} };
 }
-
-// Generates a week proposal by:
-//  1. Learning, per AREA, the typical AM/PM headcount and shift-type for each
-//     day (identity-agnostic — robust to staff changing over time).
-//  2. Filling those slots with the CURRENT active staff of that area, choosing
-//     who works based on fairness (who's furthest from their weekly hour
-//     target) while respecting hard rules: contract hour caps, incompatible
-//     pairs, max consecutive days, and the 2-free-Sundays-per-month quota.
-// Never touches a cell that's already manually assigned.
-function generateWeekProposal(schedule, users, shifts, customRules, currentWeek, wo, allUsersEver, areaArchive, company) {
-  const uidAreaMap = { ...(areaArchive||{}) }; // archived (deleted) people first, current roster overrides if id reused
-  (allUsersEver || users).forEach(u => { uidAreaMap[u.id] = u.area; });
-
-  const { demand, weekCount } = analyzeAreaDemand(schedule, uidAreaMap, shifts);
-  if (weekCount === 0) return { proposal: null, reason: "No hay semanas guardadas para aprender." };
-  if (Object.keys(demand).length === 0) return { proposal: null, reason: "El historial no tiene datos suficientes por área." };
-
-  const monday = getMonday(wo);
-  const monthY = monday.getFullYear(), monthM = monday.getMonth();
-  const thisWk = wKeyFromDate(monday);
-  const dates = weekDates(wo);
-
-  const proposal = {};
-  const getShiftH = val => { if (isSpec(val)) return 0; const s = shifts.find(x => x.id === val); return s ? shiftH(s) : 0; };
-  const isPMShift = val => { if (isSpec(val)) return false; const s = shifts.find(x => x.id === val); return s ? t2m(s.start)/60 >= 13 : false; };
-
-  const hoursOf = {};
-  users.forEach(u => {
-    hoursOf[u.id] = 0;
-    DAYS.forEach(day => { const v = currentWeek[`${day}-${u.id}`]; if (v) hoursOf[u.id] += getShiftH(v); });
-  });
-
-  // Propone "Libre" explícito en el día que cada persona habitualmente
-  // descansa, en vez de dejar la celda en blanco sin explicación. Esto
-  // también protege ese día para que el resto del algoritmo no intente
-  // asignarle un turno de todas formas.
-  const { stats: personStats } = analyzeHistory(schedule);
-  users.forEach(u => {
-    DAYS.forEach(day => {
-      const key = `${day}-${u.id}`;
-      if (currentWeek[key] || proposal[key]) return;
-      const freq = personStats[u.id]?.[day];
-      if (!freq) return;
-      const totalSamples = Object.values(freq).reduce((s,c)=>s+c, 0);
-      const libreCount = freq["__libre__"] || 0;
-      if (totalSamples >= 3 && libreCount / totalSamples >= 0.6) {
-        proposal[key] = "__libre__";
-      }
-    });
-  });
-
-  const incompatRules = (customRules || []).filter(r => r.type === "incompatible" && r.active !== false);
-  function conflictsWith(uid, day) {
-    return incompatRules.some(r => {
-      const other = r.uid1 === uid ? r.uid2 : r.uid2 === uid ? r.uid1 : null;
-      if (!other) return false;
-      const v = proposal[`${day}-${other}`] || currentWeek[`${day}-${other}`];
-      return v && !isSpec(v);
-    });
-  }
-  const consRule = (customRules || []).find(r => r.type === "consecutive" && r.active !== false);
-  const maxCons = consRule ? consRule.value : 6;
-  function wouldExceedConsecutive(uid, dayIdx) {
-    let run = 1;
-    for (let i = dayIdx - 1; i >= 0 && (proposal[`${DAYS[i]}-${uid}`] || currentWeek[`${DAYS[i]}-${uid}`]); i--) run++;
-    for (let i = dayIdx + 1; i < 7 && (proposal[`${DAYS[i]}-${uid}`] || currentWeek[`${DAYS[i]}-${uid}`]); i++) run++;
-    return run > maxCons;
-  }
-  function freeSundaysElsewhere(uid, skipWk) {
-    const mDates = monthDates(monthY, monthM);
-    let free = 0;
-    mDates.filter(d => d.getDay() === 0).forEach(sun => {
-      const wkk = wKeyFromDate(sun);
-      if (wkk === skipWk) return;
-      const dn = DAYS[(sun.getDay()+6)%7];
-      const c = (schedule[wkk]||{})[`${dn}-${uid}`];
-      if (!c || isSpec(c)) free++;
-    });
-    return free;
-  }
-
-  const areas = [...new Set(users.map(u=>u.area))];
-
-  // Hard minimum coverage floors per company — solo se aplican al área de
-  // cocina (el equipo principal, donde tiene sentido un piso fijo). El resto
-  // de las áreas (Salón, Caja...) usan únicamente el promedio histórico real,
-  // porque forzar el mismo mínimo ahí agota las horas de esas personas antes
-  // de llegar al fin de semana y deja días sin cobertura.
-  function coverageFloor(area, day, period) {
-    if (area !== (company?.kitchenArea || "Cocina")) return 0;
-    const isWeekend = day==="Viernes" || day==="Sábado" || day==="Domingo";
-    if (company?.id === "sf") {
-      if (period==="am") return 2;
-      return isWeekend ? 3 : 2; // Street Flags: 2/2 Lun-Jue, 3 PM Vie-Dom
-    }
-    if (company?.id === "mf") {
-      return 2; // Mafia: nunca menos de 2 en AM ni PM, todos los días, en Cocina
-    }
-    return 0;
-  }
-
-  areas.forEach(area => {
-    const areaUsers = users.filter(u => u.area === area);
-    DAYS.forEach((day, di) => {
-      const need = typicalNeed(demand, area, day, dates[di]);
-
-      ["am","pm"].forEach(period => {
-        const floor = coverageFloor(area, day, period);
-        const target = Math.max(need[period].count, floor);
-        if (!target) return;
-        const fallbackShift = shifts.find(x => period==="pm" ? t2m(x.start)/60>=13 : t2m(x.start)/60<13);
-        const shiftVal = need[period].shiftVal || fallbackShift?.id;
-        if (!shiftVal) return;
-
-        const countNow = () => areaUsers.reduce((n,u) => {
-          const v = proposal[`${day}-${u.id}`] || currentWeek[`${day}-${u.id}`];
-          if (!v || isSpec(v)) return n;
-          return (isPMShift(v) === (period==="pm")) ? n+1 : n;
-        }, 0);
-
-        while (countNow() < target) {
-          const candidates = areaUsers
-            .filter(u => !proposal[`${day}-${u.id}`] && !currentWeek[`${day}-${u.id}`])
-            .filter(u => hoursOf[u.id] < contractHours(u))
-            .filter(u => !conflictsWith(u.id, day))
-            .filter(u => !wouldExceedConsecutive(u.id, di))
-            .map(u => {
-              // ¿Esta persona alguna vez trabaja este período (AM/PM)? Si su
-              // historial completo nunca la muestra en PM (por ejemplo), no
-              // se le debe forzar un turno PM solo porque le faltan horas.
-              const allFreq = personStats[u.id] || {};
-              let matches = 0, total = 0;
-              Object.values(allFreq).forEach(dayFreq => {
-                Object.entries(dayFreq).forEach(([v,c]) => {
-                  if (isSpec(v)) return;
-                  total += c;
-                  if (isPMShift(v) === (period==="pm")) matches += c;
-                });
-              });
-              const periodMatch = total === 0 ? 0.5 : matches / total; // sin historial = neutral
-              return {
-                u,
-                periodMatch,
-                sundayOk: day !== "Domingo" || freeSundaysElsewhere(u.id, thisWk) >= 2,
-                missing: contractHours(u) - hoursOf[u.id],
-                jitter: Math.random(), // breaks ties differently each time "Regenerar" runs
-              };
-            })
-            // prioridad: 1) que de verdad trabaje ese período históricamente,
-            // 2) proteger descanso dominical, 3) a quién le faltan más horas
-            .sort((a,b) => (b.periodMatch - a.periodMatch) || (b.sundayOk - a.sundayOk) || (b.missing - a.missing) || (a.jitter - b.jitter));
-
-          if (!candidates.length) break; // can't fully cover — will show up as an alert
-          const c = candidates[0];
-          // Prefiere el turno específico que ESTA persona suele trabajar ese
-          // día (si el historial lo muestra con claridad), en vez del turno
-          // genérico más común del área en general.
-          let personalVal = null;
-          const pFreq = personStats[c.u.id]?.[day];
-          if (pFreq) {
-            const pSorted = Object.entries(pFreq).filter(([v]) => {
-              if (isSpec(v)) return false;
-              return isPMShift(v) === (period==="pm");
-            }).sort((a,b)=>b[1]-a[1]);
-            if (pSorted.length && pSorted[0][1] >= 2) personalVal = pSorted[0][0];
-          }
-          const finalVal = personalVal || shiftVal;
-          const h = getShiftH(finalVal);
-          if (hoursOf[c.u.id] + h > contractHours(c.u)) break;
-          proposal[`${day}-${c.u.id}`] = finalVal;
-          hoursOf[c.u.id] += h;
-        }
-      });
-    });
-  });
-
-  const count = Object.keys(proposal).length;
-  return count > 0
-    ? { proposal, reason: null, weekCount, count }
-    : { proposal: null, reason: "No se pudo cubrir ningún turno sin romper reglas (horas, incompatibilidades, descanso)." };
-}
-
-
 
 // ─── RULE ENGINE ──────────────────────────────────────────────────────────────
 // Rule types:
@@ -1489,7 +1307,7 @@ function AppInner() {
                 </div>
                 <button className="nav-btn" onClick={()=>{
                     const res=generateWeekProposal(schedule,users,shifts,customRules,wSched,wo,[...FIXED_USERS,...extra],safeGet(pfx+"area_archive",{}),company);
-                    if(res.proposal){ setProposal(res.proposal); setProposalMeta({count:res.count}); }
+                    if(res.proposal){ setProposal(res.proposal); setProposalMeta({count:res.count,reasons:res.reasons,summary:res.summary}); }
                     else { alert(res.reason); setProposalMeta(null); }
                   }} title="Generar semana automáticamente equilibrando por área según el historial"
                   style={{fontSize:11,color:D.text2,display:"flex",alignItems:"center",gap:4}}>
@@ -1509,8 +1327,8 @@ function AppInner() {
 
             {proposal && view==="week" && (
               <div style={{display:"flex",alignItems:"center",gap:10,padding:"8px 16px",background:dark?"#1A2A1A":"#F0FAF4",borderBottom:`1px solid ${dark?"#2A4A2A":"#A8DDB8"}`,flexShrink:0}}>
-                <span style={{fontSize:12,color:dark?"#7ACC8F":"#2D7A4A",fontWeight:500}}>
-                  ✓ Propuesta generada · {Object.keys(proposal).length} turnos sugeridos (punteados), equilibrados por área
+                <span title={proposalMeta?.summary?.issues?.join("\n")||""} style={{fontSize:12,color:dark?"#7ACC8F":"#2D7A4A",fontWeight:500,cursor:proposalMeta?.summary?.issues?.length?"help":"default"}}>
+                  ✓ Propuesta · {proposalMeta?.count ?? Object.keys(proposal).length} turnos{proposalMeta?.summary ? ` · horas en rango ${proposalMeta.summary.hoursOk}/${proposalMeta.summary.people}` : ""}{proposalMeta?.summary ? (proposalMeta.summary.issues.length ? ` · ${proposalMeta.summary.issues.length} por revisar` : " · sin pendientes") : ""}
                 </span>
                 <div style={{marginLeft:"auto",display:"flex",gap:6}}>
                   <button className="btn" onClick={()=>{
@@ -1523,7 +1341,7 @@ function AppInner() {
                   </button>
                   <button className="btn" onClick={()=>{
                       const res=generateWeekProposal(schedule,users,shifts,customRules,wSched,wo,[...FIXED_USERS,...extra],safeGet(pfx+"area_archive",{}),company);
-                      if(res.proposal){ setProposal(res.proposal); setProposalMeta({count:res.count}); }
+                      if(res.proposal){ setProposal(res.proposal); setProposalMeta({count:res.count,reasons:res.reasons,summary:res.summary}); }
                       else { alert(res.reason); setProposal(null); setProposalMeta(null); }
                     }}
                     style={{fontSize:11,padding:"5px 12px",borderRadius:5,background:"none",color:dark?"#7ACC8F":"#2D7A4A",border:`1px solid ${dark?"#2A4A2A":"#A8DDB8"}`}}>
@@ -1575,7 +1393,7 @@ function AppInner() {
                   dragging={dragging} dragOver={dragOver}
                   setPicker={setPicker} removeW={removeW}
                   userHoursW={userHoursW} areaF={areaF} onUserClick={u=>setProfileUser(u)}
-                  assignW={assignW} startDrag={startDrag} dark={dark} D={D} company={company} proposal={proposal}
+                  assignW={assignW} startDrag={startDrag} dark={dark} D={D} company={company} proposal={proposal} reasons={proposalMeta?.reasons}
                   cellClip={cellClip} setCellClip={setCellClip} multiSel={multiSel} setMultiSel={setMultiSel} />
               : <MonthCal users={visible} shifts={shifts} schedule={schedule} monthRef={monthRef} dark={dark}
                   dragging={dragging} dragOver={dragOver} setDragOver={setDragOver}
@@ -1827,7 +1645,7 @@ function AppInner() {
       {profileUser && <ProfileModal user={profileUser} users={users} shifts={shifts} schedule={schedule} dark={dark} company={company} pfx={pfx} initialWo={wo}
         onClose={()=>setProfileUser(null)} onEdit={u=>{ setEditUser(u); setUserModal(true); setProfileUser(null); }} />}
 
-      {userModal && <UserModal initial={editUser} dark={dark} isFixed={editUser?FIXED_USERS.some(f=>f.id===editUser.id):false} companyAreas={company.areas}
+      {userModal && <UserModal initial={editUser} dark={dark} shifts={shifts} inferred={editUser?inferProfile(editUser.id,schedule,shifts):null} isFixed={editUser?FIXED_USERS.some(f=>f.id===editUser.id):false} companyAreas={company.areas}
         onSave={u=>{
           if(editUser){ if(FIXED_USERS.some(f=>f.id===editUser.id)){ setExtra(p=>{ const ex=p.find(x=>x.id===editUser.id); return ex?p.map(x=>x.id===editUser.id?{...x,...u}:x):[...p,{...editUser,...u}]; }); } else setExtra(p=>p.map(x=>x.id===editUser.id?{...x,...u}:x)); }
           else setExtra(p=>[...p,{...u,id:`ux${Date.now()}`}]);
@@ -1873,7 +1691,7 @@ function AppInner() {
 }
 
 // ─── WEEK GRID ────────────────────────────────────────────────────────────────
-function WeekGrid({ users, shifts, dates, wSched, dragging, dragOver, setPicker, removeW, userHoursW, areaF, onUserClick, assignW, startDrag, dark, D, company, proposal, cellClip, setCellClip, multiSel, setMultiSel }) {
+function WeekGrid({ users, shifts, dates, wSched, dragging, dragOver, setPicker, removeW, userHoursW, areaF, onUserClick, assignW, startDrag, dark, D, company, proposal, reasons, cellClip, setCellClip, multiSel, setMultiSel }) {
   const today=new Date(); today.setHours(0,0,0,0);
   const showSep=areaF==="Todas";
   const rows=[];
@@ -2055,7 +1873,7 @@ function WeekGrid({ users, shifts, dates, wSched, dragging, dragOver, setPicker,
                     {val && <button className="btn rm" onPointerDown={e=>e.stopPropagation()} onClick={e=>{ e.stopPropagation(); removeW(day,u.id); }}
                       style={{position:"absolute",top:2,right:2,background:dark?"rgba(30,30,30,.95)":"rgba(255,255,255,.96)",color:D.text2,fontSize:10,lineHeight:1,padding:"2px 4px",borderRadius:4,border:`1px solid ${D.border}`,opacity:0,zIndex:5}}>×</button>}
                     {!val && proposal?.[`${day}-${u.id}`] && (
-                      <div style={{opacity:.55,borderRadius:7,outline:`1.5px dashed ${dark?"#5A8C6A":"#7ACC8F"}`,outlineOffset:-1}}>
+                      <div title={reasons?.[`${day}-${u.id}`]||""} style={{opacity:.55,borderRadius:7,outline:`1.5px dashed ${dark?"#5A8C6A":"#7ACC8F"}`,outlineOffset:-1}}>
                         <CellTag val={proposal[`${day}-${u.id}`]} shifts={shifts} dark={dark}/>
                       </div>
                     )}
@@ -3395,7 +3213,7 @@ function PickerModal({ context, users, shifts, dark, onPick, onClose }) {
   );
 }
 
-function UserModal({ initial, isFixed, dark, onSave, onClose, companyAreas }) {
+function UserModal({ initial, isFixed, dark, onSave, onClose, companyAreas, shifts=[], inferred=null }) {
   const D=getD(dark);
   const areas = companyAreas || ["Cocina","Caja"];
   const [name,setName]=useState(initial?.name||"");
@@ -3404,6 +3222,13 @@ function UserModal({ initial, isFixed, dark, onSave, onClose, companyAreas }) {
   const [color,setColor]=useState(initial?.color||PALETTE[0]);
   const [photo,setPhoto]=useState(initial?.photo||null);
   const [uploading,setUploading]=useState(false);
+  const [contract,setContract]=useState(initial?.contractType||"");
+  const [period,setPeriod]=useState(initial?.period||"");
+  const [usual,setUsual]=useState(initial?.usualShift||"");
+  const [manual,setManual]=useState(initial?.profileMode==="manual");
+  const [offDays,setOffDays]=useState(initial?.offDays||[]);
+  const [altDays,setAltDays]=useState(initial?.altDays||[]);
+  const toggleIn=(arr,set,d)=>set(arr.includes(d)?arr.filter(x=>x!==d):[...arr,d]);
   const canSave = name.trim() && role.trim() && area;
 
   async function handlePhotoUpload(e){
@@ -3446,10 +3271,43 @@ function UserModal({ initial, isFixed, dark, onSave, onClose, companyAreas }) {
       <div style={{display:"flex",gap:6,flexWrap:"wrap",marginTop:6}}>
         {PALETTE.map(c=><button key={c} className="btn" onClick={()=>setColor(c)} style={{width:22,height:22,borderRadius:"50%",background:c,border:color===c?`2.5px solid ${D.text}`:"2px solid transparent",outline:color===c?`2px solid ${D.bg2}`:"none",outlineOffset:"-4px"}}/>)}
       </div>
+      <div style={{marginTop:20,paddingTop:14,borderTop:`1px solid ${D.border}`}}>
+        <div style={{fontSize:13,fontWeight:700,color:D.text}}>Perfil de turnos</div>
+        {inferred && <div style={{fontSize:11,color:D.text3,marginTop:3}}>Detectado: {describeProfile(inferred,shifts)}</div>}
+        <span className="lbl">Contrato</span>
+        <select value={contract} onChange={e=>setContract(e.target.value)}>
+          <option value="">Auto</option><option value="ft">Full Time 44 h</option><option value="pt30">Part Time 30 h</option><option value="pt20">Part Time 20 h</option>
+        </select>
+        <span className="lbl">Trabaja</span>
+        <select value={period} onChange={e=>setPeriod(e.target.value)}>
+          <option value="">Auto</option><option value="am">Solo AM</option><option value="pm">Solo PM</option><option value="any">AM y PM</option>
+        </select>
+        <span className="lbl">Turno habitual</span>
+        <select value={usual} onChange={e=>setUsual(e.target.value)}>
+          <option value="">Auto</option>
+          {shifts.map(sh=><option key={sh.id} value={sh.id}>{sh.name} ({sh.start}–{sh.end})</option>)}
+        </select>
+        <label style={{display:"flex",alignItems:"center",gap:8,marginTop:14,fontSize:12,color:D.text2,cursor:"pointer"}}>
+          <input type="checkbox" checked={manual} onChange={e=>setManual(e.target.checked)} style={{width:"auto"}}/>
+          Fijar días libres y alternados a mano
+        </label>
+        {manual && <>
+          <span className="lbl">Días libres fijos</span>
+          <div style={{display:"flex",gap:5,flexWrap:"wrap",marginTop:6}}>
+            {DAYS.map(d=><button key={d} className="btn" onClick={()=>toggleIn(offDays,setOffDays,d)}
+              style={{padding:"5px 9px",borderRadius:6,fontSize:11,background:offDays.includes(d)?D.tabActive:D.bg3,color:offDays.includes(d)?D.tabActiveText:D.text2}}>{d.slice(0,3)}</button>)}
+          </div>
+          <span className="lbl">Alterna (una semana sí, otra no)</span>
+          <div style={{display:"flex",gap:5,flexWrap:"wrap",marginTop:6}}>
+            {DAYS.map(d=><button key={d} className="btn" onClick={()=>toggleIn(altDays,setAltDays,d)}
+              style={{padding:"5px 9px",borderRadius:6,fontSize:11,background:altDays.includes(d)?D.tabActive:D.bg3,color:altDays.includes(d)?D.tabActiveText:D.text2}}>{d.slice(0,3)}</button>)}
+          </div>
+        </>}
+      </div>
       {!canSave && <p style={{fontSize:11,color:"#9B2335",marginTop:10}}>Nombre, cargo y área son obligatorios.</p>}
       <div style={{display:"flex",gap:8,marginTop:16}}>
         <button className="btn" onClick={onClose} style={{flex:1,background:D.bg3,color:D.text,padding:"9px",borderRadius:6,fontSize:13}}>Cancelar</button>
-        <button className="btn" onClick={()=>{ if(canSave) onSave({name:name.trim(),role:role.trim(),area,color,photo}); }}
+        <button className="btn" onClick={()=>{ if(canSave) onSave({name:name.trim(),role:role.trim(),area,color,photo,contractType:contract||undefined,period:period||undefined,usualShift:usual||undefined,profileMode:manual?"manual":undefined,offDays:manual?offDays:undefined,altDays:manual?altDays:undefined}); }}
           style={{flex:1,background:canSave?D.tabActive:D.bg3,color:canSave?D.tabActiveText:D.text2,padding:"9px",borderRadius:6,fontSize:13,fontWeight:500,opacity:canSave?1:.5}}>
           {initial?"Guardar":"Agregar"}
         </button>
