@@ -4,6 +4,7 @@ import { api } from "./equipo/shared.js";
 
 const KEY = "eq_admin_key";
 const REV = "so_sync_rev";
+const DIRTY = "so_sync_dirty"; // claves por subir; sobrevive a una recarga (p. ej. al restaurar un respaldo)
 const LOCAL_ONLY = /^(eq_|so_sync|so_view$|so_dark$|so_wo$|so_company$|so_alerts_enabled$)|_dark$/;
 export const syncable = (k) => /^[a-z0-9]+_[\w.-]*$/i.test(k) && k.length <= 80 && !LOCAL_ONLY.test(k);
 
@@ -27,6 +28,11 @@ export const isLinked = () => !!key && status !== "unlinked";
 const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, "0")).join("");
 const localRev = () => Number(ls.getItem(REV) || 0);
 const hasPending = () => Object.keys(pending.sets).length > 0 || pending.dels.size > 0;
+const saveDirty = () => {
+  const keys = [...Object.keys(pending.sets), ...pending.dels];
+  if (keys.length) setRaw(DIRTY, JSON.stringify(keys)); else rawRemove.call(ls, DIRTY);
+};
+const readDirty = () => { try { return JSON.parse(ls.getItem(DIRTY) || "[]"); } catch { return []; } };
 
 function queue() {
   clearTimeout(timer);
@@ -44,6 +50,7 @@ async function flush() {
     const r = await api({ a: "dataPush", ...batch }, key);
     // Si otro equipo guardó entre medio, al volver a la app se trae lo nuevo
     if (r.prev <= localRev() || !localRev()) setRaw(REV, String(r.rev));
+    saveDirty();
     setStatus(hasPending() ? "saving" : "saved");
   } catch (e) {
     // Se devuelve a la cola sin pisar cambios más nuevos
@@ -61,14 +68,14 @@ function patch() {
     const before = this === ls ? ls.getItem(k) : null;
     rawSet.call(this, k, v);
     if (this === ls && key && syncable(k) && before !== String(v)) {
-      pending.dels.delete(k); pending.sets[k] = String(v); queue();
+      pending.dels.delete(k); pending.sets[k] = String(v); saveDirty(); queue();
     }
   };
   Storage.prototype.removeItem = function (k) {
     const had = this === ls && ls.getItem(k) !== null;
     rawRemove.call(this, k);
     if (this === ls && key && had && syncable(k)) {
-      delete pending.sets[k]; pending.dels.add(k); queue();
+      delete pending.sets[k]; pending.dels.add(k); saveDirty(); queue();
     }
   };
 }
@@ -89,9 +96,12 @@ async function pull(force) {
     }
     return false;
   }
-  for (const [k, v] of Object.entries(server)) if (mine[k] !== v) { setRaw(k, v); changed = true; }
+  for (const [k, v] of Object.entries(server)) {
+    if (k in pending.sets || pending.dels.has(k)) continue; // lo de este equipo aún no sube: no se pisa
+    if (mine[k] !== v) { setRaw(k, v); changed = true; }
+  }
   // Claves que solo existen aquí se suben, para no perder nada
-  const extra = Object.fromEntries(Object.entries(mine).filter(([k]) => !(k in server)));
+  const extra = Object.fromEntries(Object.entries(mine).filter(([k]) => !(k in server) && !(k in pending.sets)));
   if (Object.keys(extra).length) await api({ a: "dataPush", sets: extra }, key).catch(() => {});
   setRaw(REV, String(r.rev));
   return changed;
@@ -125,9 +135,20 @@ export async function startSync({ canClaim }) {
   if (!key && canClaim) { key = newKey(); setRaw(KEY, key); }
   if (!key) { setStatus("unlinked"); patch(); return; }
 
+  // Cambios que quedaron sin subir antes de recargar (p. ej. al restaurar un respaldo)
+  for (const k of readDirty()) {
+    if (!syncable(k)) continue;
+    const v = ls.getItem(k);
+    if (v === null) pending.dels.add(k); else pending.sets[k] = v;
+  }
   try {
     await withTimeout(api({ a: "adminLink" }, key), 8000);
-    await withTimeout(pull(!localRev()), 12000);
+    const first = !localRev();
+    if (hasPending()) {
+      await withTimeout(flush(), 12000);
+      if (hasPending()) throw Object.assign(new Error("Sin conexión"), { status: status === "unlinked" ? 401 : 0 });
+    }
+    await withTimeout(pull(first), 12000);
     setStatus("saved");
   } catch (e) {
     if (e.status === 401) {
@@ -137,6 +158,7 @@ export async function startSync({ canClaim }) {
     } else setStatus("offline");
   }
   patch();
+  if (hasPending() && status !== "unlinked") queue();
   const onBack = () => { if (document.visibilityState === "visible") checkRemote(); };
   document.addEventListener("visibilitychange", onBack);
   window.addEventListener("focus", onBack);
