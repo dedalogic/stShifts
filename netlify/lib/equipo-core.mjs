@@ -367,6 +367,52 @@ export function createEquipo(store) {
       else await del(`r/${c}/${wk}/${slot}`);
       return actions.adminState({ c, wk }, _o, req);
     },
+
+    // Datos del horario guardados en línea (una entrada por clave de la app)
+    async dataRev(_b, _o, req) {
+      await admin(req);
+      return { rev: (await get("d/rev"))?.n || 0 };
+    },
+    async dataPull({ since }, _o, req) {
+      await admin(req);
+      const rev = (await get("d/rev"))?.n || 0;
+      if (since && since >= rev) return { rev, same: true };
+      const out = {};
+      for (const k of await keys("d/k/")) {
+        const v = await get(k);
+        if (v && typeof v.v === "string") out[decodeURIComponent(k.slice(4))] = v.v;
+      }
+      return { rev, keys: out };
+    },
+    async dataPush({ sets, dels }, _o, req) {
+      await admin(req);
+      const okKey = (k) => /^[\w.-]{1,80}$/.test(k || "");
+      const entries = Object.entries(sets && typeof sets === "object" ? sets : {}).filter(([k, v]) => okKey(k) && typeof v === "string");
+      const rm = (Array.isArray(dels) ? dels : []).filter(okKey);
+      if (entries.length + rm.length > 200) fail(400, "Demasiados cambios juntos");
+      if (entries.reduce((t, [, v]) => t + v.length, 0) > 4e6) fail(413, "Datos demasiado grandes");
+      const prev = (await get("d/rev"))?.n || 0;
+      for (const [k, v] of entries) await put(`d/k/${encodeURIComponent(k)}`, { v, at: Date.now() });
+      for (const k of rm) await del(`d/k/${encodeURIComponent(k)}`);
+      const rev = Math.max(Date.now(), prev + 1);
+      await put("d/rev", { n: rev });
+      return { rev, prev };
+    },
+
+    // Vincular otro equipo (el teléfono) con un enlace de un solo uso
+    async linkCreate(_b, _o, req) {
+      await admin(req);
+      const code = rnd(18);
+      await put(`lk/${code}`, { k: req.adminKey, exp: Date.now() + 15 * 60e3 });
+      return { code };
+    },
+    async linkUse({ code }) {
+      if (!/^[\w-]{20,40}$/.test(code || "")) fail(404, "Este enlace ya no sirve. Pide uno nuevo.");
+      const l = await get(`lk/${code}`);
+      await del(`lk/${code}`);
+      if (!l || l.exp < Date.now()) fail(404, "Este enlace ya no sirve. Pide uno nuevo.");
+      return { key: l.k };
+    },
   };
 
   async function handle(body, { origin, adminKey } = {}) {

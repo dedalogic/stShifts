@@ -1406,7 +1406,7 @@ function AppInner() {
 
 
       {/* ── EQUIPO (reservas de turnos del equipo de apoyo) ── */}
-      {tab==="equipo" && <EquipoAdmin key={companyId} companyId={companyId} company={company} users={users} shifts={shifts} wk={wk} setCell={setCell} D={D} />}
+      {tab==="equipo" && <EquipoAdmin key={companyId} companyId={companyId} company={company} companies={["sf","mf"].filter(id=>COMPANIES[id]&&!hiddenCompanies.includes(id)).map(id=>COMPANIES[id])} onCompany={switchCompany} users={users} shifts={shifts} schedule={schedule} setCell={setCell} D={D} />}
 
       {/* ── TAREAS ── */}
       {tab==="tasks" && <TasksTab users={users} schedule={schedule} dark={dark} company={company} pfx={pfx} />}
@@ -3345,3 +3345,5 @@ function ShiftModal({ initial, dark, onSave, onClose }) {
     </div></div>
   );
 }
+
+export { COMPANIES, DEFAULT_SHIFTS, SPECIAL };
