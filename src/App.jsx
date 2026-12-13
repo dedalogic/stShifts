@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { supabase } from "./supabaseClient";
 import { generateWeekProposal, inferProfile, describeProfile } from "./scheduler.js";
+import EquipoAdmin from "./equipo/EquipoAdmin.jsx";
 
 // ─── CONSTANTS ────────────────────────────────────────────────────────────────
 const DAYS = ["Lunes","Martes","Miércoles","Jueves","Viernes","Sábado","Domingo"];
@@ -1109,7 +1110,7 @@ function AppInner() {
       <div style={{borderBottom:`1px solid ${D.navBorder}`,padding:"0 20px",display:"flex",alignItems:"center",gap:10,height:50,background:D.nav}}>
         <span style={{fontWeight:700,fontSize:14,letterSpacing:"-0.4px",color:D.text,marginRight:6}}>{company.name}</span>
         <div style={{display:"flex",gap:2}}>
-          {[["schedule","Horario"],["tasks","Tareas"],["users","Personas"],["shifts","Turnos"],["companies","Empresas"]].map(([t,l])=>(
+          {[["schedule","Horario"],["tasks","Tareas"],["users","Personas"],["shifts","Turnos"],["equipo","Equipo"],["companies","Empresas"]].map(([t,l])=>(
             <button key={t} className={`tab ${tab===t?"active":""}`} onClick={()=>setTab(t)}>{l}</button>
           ))}
         </div>
@@ -1403,6 +1404,9 @@ function AppInner() {
         </div>
       )}
 
+
+      {/* ── EQUIPO (reservas de turnos del equipo de apoyo) ── */}
+      {tab==="equipo" && <EquipoAdmin key={companyId} companyId={companyId} company={company} users={users} shifts={shifts} wk={wk} setCell={setCell} D={D} />}
 
       {/* ── TAREAS ── */}
       {tab==="tasks" && <TasksTab users={users} schedule={schedule} dark={dark} company={company} pfx={pfx} />}
