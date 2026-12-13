@@ -1,7 +1,8 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo } from "react";
 import { supabase } from "./supabaseClient";
 import { generateWeekProposal, inferProfile, describeProfile } from "./scheduler.js";
 import EquipoAdmin from "./equipo/EquipoAdmin.jsx";
+import PlanPanel from "./PlanPanel.jsx";
 
 // ─── CONSTANTS ────────────────────────────────────────────────────────────────
 const DAYS = ["Lunes","Martes","Miércoles","Jueves","Viernes","Sábado","Domingo"];
@@ -841,6 +842,7 @@ function AppInner() {
     return ()=>window.removeEventListener("keydown",onKey);
   },[schedule]);
 
+  const planLive=useMemo(()=>({coId:companyId,schedule,extra,hidden,shifts}),[companyId,schedule,extra,hidden,shifts]);
   const setCell=(wk2,dn,uid,val)=>{ pushUndoSnapshot(); setSchedule(p=>({...p,[wk2]:{...(p[wk2]||{}),[`${dn}-${uid}`]:val}})); };
   const delCell=(wk2,dn,uid)=>{ pushUndoSnapshot(); setSchedule(p=>{ const w={...(p[wk2]||{})}; delete w[`${dn}-${uid}`]; return{...p,[wk2]:w}; }); };
   const assignW=(day,uid,val)=>setCell(wk,day,uid,val);
@@ -1110,7 +1112,7 @@ function AppInner() {
       <div style={{borderBottom:`1px solid ${D.navBorder}`,padding:"0 20px",display:"flex",alignItems:"center",gap:10,height:50,background:D.nav}}>
         <span style={{fontWeight:700,fontSize:14,letterSpacing:"-0.4px",color:D.text,marginRight:6}}>{company.name}</span>
         <div style={{display:"flex",gap:2}}>
-          {[["schedule","Horario"],["tasks","Tareas"],["users","Personas"],["shifts","Turnos"],["equipo","Equipo"],["companies","Empresas"]].map(([t,l])=>(
+          {[["schedule","Horario"],["plan","Plan"],["tasks","Tareas"],["users","Personas"],["shifts","Turnos"],["equipo","Equipo"],["companies","Empresas"]].map(([t,l])=>(
             <button key={t} className={`tab ${tab===t?"active":""}`} onClick={()=>setTab(t)}>{l}</button>
           ))}
         </div>
@@ -1406,6 +1408,9 @@ function AppInner() {
 
 
       {/* ── EQUIPO (reservas de turnos del equipo de apoyo) ── */}
+      {tab==="plan" && <div style={{height:"calc(100vh - 50px)",overflowY:"auto",background:"#F5F3EF"}}><div style={{maxWidth:520,margin:"0 auto",padding:"24px 20px 60px"}}>
+        <PlanPanel wk={wk} onWeek={d=>setWo(w=>w+d)} live={planLive} setLive={setCell} companyIds={["sf","mf"].filter(id=>COMPANIES[id]&&!hiddenCompanies.includes(id))} />
+      </div></div>}
       {tab==="equipo" && <EquipoAdmin key={companyId} companyId={companyId} company={company} companies={["sf","mf"].filter(id=>COMPANIES[id]&&!hiddenCompanies.includes(id)).map(id=>COMPANIES[id])} onCompany={switchCompany} users={users} shifts={shifts} schedule={schedule} setCell={setCell} D={D} />}
 
       {/* ── TAREAS ── */}
