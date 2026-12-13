@@ -4,6 +4,7 @@ import { COMPANIES, DEFAULT_SHIFTS, SPECIAL } from "./App.jsx";
 import EquipoAdmin from "./equipo/EquipoAdmin.jsx";
 import { DAY_SHORT, DAY_LONG, wkOf, wkDate, wkRange, isAM, initials } from "./equipo/shared.js";
 import { onStatus, getStatus } from "./sync.js";
+import { weekRows, weekText, weekPdf, sharePdf, waTo, phoneOk, shiftLabel } from "./weekSend.js";
 
 const P = { bg: "#F5F3EF", card: "#FFFFFF", line: "#E4E0D9", ink: "#1F1F1D", text2: "#6B6862", chip: "#EFECE6", am: "#E9E1D3", amText: "#5A4E3A", pm: "#3A3936", sage: "#5F7A66", sageLight: "#E4EBE5", sageText: "#3F5745", err: "#A0553C", errLight: "#F3E4DE" };
 const D = { bg: P.card, bg3: P.chip, border: P.line, border2: "#D6D1C8", text: P.ink, text2: P.text2, text3: "#B3ADA3" };
@@ -31,9 +32,13 @@ export default function MobileApp() {
   const [area, setArea] = useState("Cocina");
   const [sheet, setSheet] = useState(null);
   const [data, setData] = useState(null);
+  const [phones, setPhones] = useState({});
+  const [phoneEdit, setPhoneEdit] = useState(null);
+  const [sending, setSending] = useState(false);
 
   useEffect(() => {
     setData({ extra: read(pfx + "extra", []), hidden: read(pfx + "hidden", []), shifts: read(pfx + "shifts", DEFAULT_SHIFTS), schedule: read(pfx + "schedule", {}) });
+    setPhones(read(pfx + "phones", {}));
     localStorage.setItem("so_company", companyId);
   }, [companyId]);
 
@@ -52,6 +57,13 @@ export default function MobileApp() {
       return { ...d, schedule };
     });
   };
+
+  const savePhone = (uid, v) => {
+    const next = { ...phones }; const t = String(v || "").trim();
+    if (t) next[uid] = t; else delete next[uid];
+    setPhones(next); localStorage.setItem(pfx + "phones", JSON.stringify(next));
+  };
+  const openSheet = (uid) => { setSheet(uid); setPhoneEdit(null); };
 
   if (status === "unlinked") return <Unlinked />;
   if (!data) return null;
@@ -118,14 +130,14 @@ export default function MobileApp() {
               const h = DAY_LONG.reduce((t, dn) => t + (shById[ws[`${dn}-${u.id}`]] ? hrs(shById[ws[`${dn}-${u.id}`]]) : 0), 0);
               const [bg, fg, sub] = s ? (isAM(s.start) ? [P.am, P.amText, "#7A6D57"] : [P.pm, "#fff", "#CFCBC4"]) : sp ? [P.sageLight, P.sageText, P.sageText] : ["transparent", "#B3ADA3", "#B3ADA3"];
               return (
-                <button key={u.id} onClick={() => setSheet(u.id)} style={{ background: P.card, border: `1px solid ${P.line}`, borderRadius: 16, padding: "10px 12px", display: "flex", alignItems: "center", gap: 12, fontFamily: "inherit", color: P.ink, cursor: "pointer", textAlign: "left" }}>
+                <button key={u.id} onClick={() => openSheet(u.id)} style={{ background: P.card, border: `1px solid ${P.line}`, borderRadius: 16, padding: "10px 12px", display: "flex", alignItems: "center", gap: 12, fontFamily: "inherit", color: P.ink, cursor: "pointer", textAlign: "left" }}>
                   <span style={{ width: 38, height: 38, borderRadius: "50%", background: u.color || "#6B6862", color: "#fff", fontSize: 13, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>{initials(u.name)}</span>
                   <span style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, lineHeight: 1.25 }}>
                     <span style={{ fontSize: 15, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{u.name}</span>
                     <span style={{ fontSize: 13, color: h > 44 ? P.err : P.text2 }}>{String(Math.round(h * 10) / 10).replace(".", ",")} h esta semana</span>
                   </span>
                   <span style={{ minWidth: 92, height: 44, borderRadius: 12, background: bg, color: fg, display: "flex", flexDirection: "column", alignItems: "flex-end", justifyContent: "center", padding: "0 10px", boxSizing: "border-box", border: v ? 0 : "1px dashed #D6D1C8" }}>
-                    <span style={{ fontSize: 13, fontWeight: 800 }}>{s ? s.name : sp ? sp.label : "Sin turno"}</span>
+                    <span style={{ fontSize: 13, fontWeight: 800 }}>{s ? shiftLabel(s) : sp ? (sp.label === "Turno vendido" ? "Vendido" : sp.label) : "Sin turno"}</span>
                     {s && <span style={{ fontSize: 12, fontWeight: 600, color: sub }}>{s.start}–{s.end}</span>}
                   </span>
                 </button>
@@ -156,13 +168,39 @@ export default function MobileApp() {
               <span style={{ fontSize: 14, color: P.text2 }}>{DAY_LONG[day]} {wkDate(wk, day).getDate()}</span>
             </span>
           </div>
+          {(() => {
+            const ph = phones[sheetUser.id] || "";
+            const wr = () => weekRows(data.schedule, wk, sheetUser.id, shById, Object.values(SPECIAL));
+            const txt = () => weekText(sheetUser.name, company.name, wk, wr());
+            const pill = { height: 42, borderRadius: 12, fontFamily: "inherit", fontSize: 14, fontWeight: 700, cursor: "pointer", padding: "0 14px", display: "inline-flex", alignItems: "center", justifyContent: "center", textDecoration: "none", whiteSpace: "nowrap" };
+            if (phoneEdit !== null) return (
+              <form onSubmit={(e) => { e.preventDefault(); savePhone(sheetUser.id, phoneEdit); setPhoneEdit(null); }} style={{ display: "flex", gap: 8 }}>
+                <input autoFocus inputMode="tel" value={phoneEdit} onChange={(e) => setPhoneEdit(e.target.value)} placeholder="+56 9 1234 5678"
+                  style={{ flex: 1, minWidth: 0, height: 42, border: `1px solid ${P.line}`, borderRadius: 12, padding: "0 12px", fontFamily: "inherit", fontSize: 16, color: P.ink, background: P.bg }} />
+                <button type="submit" style={{ ...pill, border: 0, background: P.ink, color: "#fff" }}>Guardar</button>
+              </form>
+            );
+            return (
+              <div style={{ background: P.bg, borderRadius: 14, padding: 10, display: "flex", alignItems: "center", gap: 8 }}>
+                <button onClick={() => setPhoneEdit(ph)} style={{ flex: 1, minWidth: 0, border: 0, background: "transparent", textAlign: "left", fontFamily: "inherit", cursor: "pointer", padding: "0 4px", display: "flex", flexDirection: "column", lineHeight: 1.25 }}>
+                  <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: ".05em", color: P.text2 }}>SEMANA {wkRange(wk).toUpperCase()}</span>
+                  <span style={{ fontSize: 14, fontWeight: 700, color: ph ? P.ink : P.text2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{ph || "Agregar teléfono"}</span>
+                </button>
+                <button disabled={sending} onClick={async () => { setSending(true); try { await sharePdf(await weekPdf(sheetUser.name, company.name, wk, wr()), txt()); } finally { setSending(false); } }}
+                  style={{ ...pill, border: `1px solid ${P.line}`, background: P.card, color: P.ink, opacity: sending ? 0.5 : 1 }}>PDF</button>
+                {phoneOk(ph)
+                  ? <a href={waTo(ph, txt())} target="_blank" rel="noreferrer" style={{ ...pill, border: 0, background: P.sage, color: "#fff" }}>WhatsApp</a>
+                  : <button onClick={() => setPhoneEdit("")} style={{ ...pill, border: 0, background: P.sage, color: "#fff" }}>WhatsApp</button>}
+              </div>
+            );
+          })()}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, overflowY: "auto" }}>
             {[...data.shifts].sort((a, b) => t2m(a.start) - t2m(b.start)).map((s) => {
               const on = cur === s.id;
               const [bg, fg, sub] = on ? [P.ink, "#fff", "#CFCBC4"] : isAM(s.start) ? ["#F3EEE5", P.amText, "#7A6D57"] : ["#ECEAE6", P.pm, P.text2];
               return (
                 <button key={s.id} onClick={() => { setCell(wk, DAY_LONG[day], sheetUser.id, s.id); setSheet(null); }} style={{ height: 54, border: 0, borderRadius: 14, background: bg, color: fg, fontFamily: "inherit", display: "flex", flexDirection: "column", alignItems: "flex-start", justifyContent: "center", gap: 2, padding: "0 14px", cursor: "pointer" }}>
-                  <span style={{ fontSize: 14, fontWeight: 800 }}>{s.name}</span>
+                  <span style={{ fontSize: 14, fontWeight: 800 }}>{shiftLabel(s)}</span>
                   <span style={{ fontSize: 12, fontWeight: 600, color: sub }}>{s.start}–{s.end}</span>
                 </button>
               );
