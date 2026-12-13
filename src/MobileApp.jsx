@@ -5,6 +5,8 @@ import EquipoAdmin from "./equipo/EquipoAdmin.jsx";
 import { DAY_SHORT, DAY_LONG, wkOf, wkDate, wkRange, isAM, initials } from "./equipo/shared.js";
 import { onStatus, getStatus } from "./sync.js";
 import { weekRows, weekText, weekPdf, sharePdf, waTo, phoneOk, shiftLabel } from "./weekSend.js";
+import PlanPanel from "./PlanPanel.jsx";
+import { loadCompany, gapsFor } from "./plan.js";
 
 const P = { bg: "#F5F3EF", card: "#FFFFFF", line: "#E4E0D9", ink: "#1F1F1D", text2: "#6B6862", chip: "#EFECE6", am: "#E9E1D3", amText: "#5A4E3A", pm: "#3A3936", sage: "#5F7A66", sageLight: "#E4EBE5", sageText: "#3F5745", err: "#A0553C", errLight: "#F3E4DE" };
 const D = { bg: P.card, bg3: P.chip, border: P.line, border2: "#D6D1C8", text: P.ink, text2: P.text2, text3: "#B3ADA3" };
@@ -65,6 +67,9 @@ export default function MobileApp() {
   };
   const openSheet = (uid) => { setSheet(uid); setPhoneEdit(null); };
 
+  const live = useMemo(() => data && { coId: companyId, ...data }, [data, companyId]);
+  const gapN = useMemo(() => { if (!live) return 0; try { return gapsFor(companies.map((c) => loadCompany(c.id, live)), wk, null, false).length; } catch { return 0; } }, [live, wk]);
+
   if (status === "unlinked") return <Unlinked />;
   if (!data) return null;
 
@@ -85,7 +90,7 @@ export default function MobileApp() {
     <div style={{ minHeight: "100dvh", background: P.bg, fontFamily: "Inter, system-ui, sans-serif", color: P.ink, display: "flex", flexDirection: "column" }}>
       <div style={{ padding: "max(20px, env(safe-area-inset-top)) 20px 12px", display: "flex", flexDirection: "column", gap: 14, position: "sticky", top: 0, background: P.bg, zIndex: 2 }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <h1 style={{ margin: 0, fontSize: 28, fontWeight: 800, letterSpacing: "-.02em" }}>{tab === "h" ? "Horario" : "Equipo"}</h1>
+          <h1 style={{ margin: 0, fontSize: 28, fontWeight: 800, letterSpacing: "-.02em" }}>{tab === "h" ? "Horario" : tab === "p" ? "Plan" : "Equipo"}</h1>
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6, height: 28, padding: "0 10px", borderRadius: 14, fontSize: 13, fontWeight: 700, background: saved[1], color: saved[2] }}>
             <span style={{ width: 7, height: 7, borderRadius: "50%", background: saved[3] }} />{saved[0]}
           </span>
@@ -122,7 +127,9 @@ export default function MobileApp() {
       </div>
 
       <div style={{ flex: 1, padding: "0 20px 110px" }}>
-        {tab === "h" ? (
+        {tab === "p" ? (
+          <PlanPanel wk={wk} onWeek={(d) => setWo(wo + d)} live={live} setLive={setCell} companyIds={companies.map((c) => c.id)} />
+        ) : tab === "h" ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {people.map((u) => {
               const v = ws[`${DAY_LONG[day]}-${u.id}`] || "";
@@ -152,8 +159,10 @@ export default function MobileApp() {
       </div>
 
       <div style={{ position: "fixed", left: 0, right: 0, bottom: 0, padding: "10px 20px max(16px, env(safe-area-inset-bottom))", background: "rgba(245,243,239,.96)", borderTop: `1px solid ${P.line}`, display: "flex", gap: 8, zIndex: 3 }}>
-        {[["h", "Horario"], ["e", "Equipo"]].map(([v, l]) => (
-          <button key={v} onClick={() => { setTab(v); setSheet(null); }} style={{ flex: 1, height: 48, border: 0, borderRadius: 14, fontFamily: "inherit", fontSize: 15, fontWeight: 700, cursor: "pointer", ...(tab === v ? { background: P.ink, color: "#fff" } : { background: P.chip, color: P.text2 }) }}>{l}</button>
+        {[["h", "Horario"], ["p", "Plan"], ["e", "Equipo"]].map(([v, l]) => (
+          <button key={v} onClick={() => { setTab(v); setSheet(null); }} style={{ flex: 1, height: 48, border: 0, borderRadius: 14, fontFamily: "inherit", fontSize: 15, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6, ...(tab === v ? { background: P.ink, color: "#fff" } : { background: P.chip, color: P.text2 }) }}>
+            {l}{v === "p" && gapN > 0 && <span style={{ minWidth: 20, height: 20, borderRadius: 10, padding: "0 6px", background: "#9B2335", color: "#fff", fontSize: 12, fontWeight: 800, display: "inline-flex", alignItems: "center", justifyContent: "center" }}>{gapN}</span>}
+          </button>
         ))}
       </div>
 
