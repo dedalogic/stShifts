@@ -997,7 +997,7 @@ function AppInner() {
   }
 
   function saveBackup() {
-    const suffixes = ["extra","shifts","schedule","rot_names","fix_names","colacion","plancha","templates","hidden"];
+    const suffixes = ["extra","shifts","schedule","rot_names","fix_names","colacion","plancha","templates","hidden","phones"];
     const data = {};
     suffixes.forEach(s=>{ const v=localStorage.getItem(pfx+s); if(v) data[pfx+s]=v; });
     data.__version = "2";

@@ -44,7 +44,8 @@ export default function EquipoAdmin({ companyId, company, companies, onCompany, 
   useEffect(() => { setSt(null); if (key) load(); }, [wk, companyId, key]);
 
   const people = st?.people || [];
-  const active = people.filter((p) => p.pin);
+  const TEST = "prueba";
+  const active = people.filter((p) => p.pin && p.uid !== TEST);
   const res = st?.res || {};
   const published = !!st?.week.published;
   const nameOf = (uid) => (people.find((p) => p.uid === uid)?.name || users.find((u) => u.id === uid)?.name || "").split(" ")[0];
@@ -117,6 +118,13 @@ export default function EquipoAdmin({ companyId, company, companies, onCompany, 
 
   const inviteText = (name, inv) => `Hola ${name.split(" ")[0]}, este es tu acceso a los turnos de ${company.name}: ${location.origin}/equipo?c=${companyId}&i=${inv}`;
   const copy = async (t, m) => { try { await navigator.clipboard.writeText(t); flash(m); } catch { window.prompt("Copia el texto", t); } };
+  // Persona de prueba para ver la app como la ve el equipo, en este mismo teléfono
+  const probar = async () => {
+    const win = window.open("about:blank", "_blank");
+    const r = await run({ a: "adminAdd", uid: TEST, name: "Prueba" });
+    const url = r?.invite ? `/equipo?c=${companyId}&i=${r.invite}` : `/equipo?c=${companyId}`;
+    if (win) win.location.href = url; else location.href = url;
+  };
   const invite = async (u) => { const r = await run({ a: "adminAdd", uid: u.id, name: u.name }); setMenu(null); if (r?.invite) copy(inviteText(u.name, r.invite), `Enlace de ${u.name.split(" ")[0]} copiado`); };
 
   // ── estilos ──
@@ -223,6 +231,7 @@ export default function EquipoAdmin({ companyId, company, companies, onCompany, 
             );
           })}
           <button onClick={() => setMenu(menu === "invitar" ? null : "invitar")} style={{ ...btn(true), height: 44, borderRadius: 14 }}>Invitar</button>
+          <button onClick={probar} disabled={busy} style={{ ...btn(), height: 44, borderRadius: 14 }}>Ver como cajera</button>
         </div>
 
         {menu && (
